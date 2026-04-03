@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import Head from "next/head";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,6 +9,14 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -16,6 +24,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { toast } from "@/hooks/use-toast";
 import {
   Upload,
   FileVideo,
@@ -27,9 +36,13 @@ import {
   Globe,
   Trash2,
   X,
+  AlertTriangle,
+  RefreshCw,
 } from "lucide-react";
+import Navbar from "@/components/general/Navbar";
+import { useSession } from "next-auth/react";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 const ALLOWED_TYPES = [
   "video/mp4",
@@ -82,17 +95,115 @@ function isAllowedFile(file: File): boolean {
   return ALLOWED_EXTENSIONS.includes(ext);
 }
 
+type Phase = "idle" | "uploading" | "extracting" | "transcribing" | "finalizing";
+
+const PHASE_CONFIG: Record<Exclude<Phase, "idle">, {
+  label: string;
+  color: string;
+  barColor: string;
+  textColor: string;
+}> = {
+  uploading:    { label: "Mengunggah file",        color: "bg-blue-500",   barColor: "bg-blue-100 dark:bg-blue-950",     textColor: "text-blue-600 dark:text-blue-400" },
+  extracting:   { label: "Mengekstrak audio",      color: "bg-amber-500",  barColor: "bg-amber-100 dark:bg-amber-950",   textColor: "text-amber-600 dark:text-amber-400" },
+  transcribing: { label: "Mentranskrip",           color: "bg-emerald-500",barColor: "bg-emerald-100 dark:bg-emerald-950",textColor: "text-emerald-600 dark:text-emerald-400" },
+  finalizing:   { label: "Menyelesaikan",          color: "bg-violet-500", barColor: "bg-violet-100 dark:bg-violet-950",  textColor: "text-violet-600 dark:text-violet-400" },
+};
+
 export default function Home() {
+  const { data: session } = useSession();
   const [file, setFile] = useState<File | null>(null);
   const [language, setLanguage] = useState("auto");
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [elapsed, setElapsed] = useState(0);
   const [result, setResult] = useState<TranscribeResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [showReloadDialog, setShowReloadDialog] = useState(false);
+  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const loadingRef = useRef(false);
+  const startTimeRef = useRef(0);
+  const estimateIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  loadingRef.current = loading;
+
+  const estimateTotalSeconds = useCallback((fileSize: number) => {
+    const sizeMB = fileSize / (1024 * 1024);
+    const uploadSec = Math.max(2, sizeMB * 1.5);
+    const extractSec = Math.max(3, sizeMB * 2);
+    const transcribeSec = Math.max(10, sizeMB * 15);
+    return { uploadSec, extractSec, transcribeSec, total: uploadSec + extractSec + transcribeSec + 2 };
+  }, []);
+
+  const startEstimation = useCallback((fileSize: number) => {
+    const est = estimateTotalSeconds(fileSize);
+    startTimeRef.current = Date.now();
+
+    if (estimateIntervalRef.current) clearInterval(estimateIntervalRef.current);
+
+    estimateIntervalRef.current = setInterval(() => {
+      const elapsedSec = (Date.now() - startTimeRef.current) / 1000;
+      setElapsed(Math.floor(elapsedSec));
+
+      if (elapsedSec < est.uploadSec) {
+        setPhase("uploading");
+      } else if (elapsedSec < est.uploadSec + est.extractSec) {
+        setPhase("extracting");
+        const phaseProgress = (elapsedSec - est.uploadSec) / est.extractSec;
+        setProgress(30 + Math.round(phaseProgress * 20));
+      } else if (elapsedSec < est.uploadSec + est.extractSec + est.transcribeSec) {
+        setPhase("transcribing");
+        const phaseProgress = (elapsedSec - est.uploadSec - est.extractSec) / est.transcribeSec;
+        const eased = 1 - Math.pow(1 - phaseProgress, 2);
+        setProgress(50 + Math.round(eased * 42));
+      } else {
+        setPhase("finalizing");
+        setProgress(Math.min(95, 92 + Math.floor(elapsedSec - est.total)));
+      }
+    }, 500);
+  }, [estimateTotalSeconds]);
+
+  const stopEstimation = useCallback(() => {
+    if (estimateIntervalRef.current) {
+      clearInterval(estimateIntervalRef.current);
+      estimateIntervalRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!loadingRef.current) return;
+      const isRefresh =
+        e.key === "F5" ||
+        (e.ctrlKey && e.key === "r") ||
+        (e.metaKey && e.key === "r");
+      if (isRefresh) {
+        e.preventDefault();
+        setShowReloadDialog(true);
+      }
+    };
+
+    const handlePopState = () => {
+      if (loadingRef.current) {
+        history.pushState(null, "", window.location.href);
+        setShowReloadDialog(true);
+      }
+    };
+
+    if (loading) {
+      history.pushState(null, "", window.location.href);
+    }
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [loading]);
 
   const handleFile = useCallback((f: File) => {
     if (!isAllowedFile(f)) {
@@ -120,6 +231,10 @@ export default function Home() {
     setError(null);
     setResult(null);
     setProgress(0);
+    setPhase("uploading");
+    setElapsed(0);
+
+    startEstimation(file.size);
 
     const formData = new FormData();
     formData.append("file", file);
@@ -132,8 +247,15 @@ export default function Home() {
 
       xhr.upload.addEventListener("progress", (e) => {
         if (e.lengthComputable) {
-          setProgress(Math.round((e.loaded / e.total) * 100));
+          const uploadPct = Math.round((e.loaded / e.total) * 100);
+          setProgress(Math.round(uploadPct * 0.3));
+          setPhase("uploading");
         }
+      });
+
+      xhr.upload.addEventListener("load", () => {
+        setProgress(30);
+        setPhase("extracting");
       });
 
       const response = await new Promise<TranscribeResult>((resolve, reject) => {
@@ -147,23 +269,53 @@ export default function Home() {
         };
         xhr.onerror = () => reject(new Error("Gagal terhubung ke server. Pastikan backend berjalan."));
         xhr.open("POST", `${API_URL}/transcribe`);
+        if (session?.accessToken) {
+          xhr.setRequestHeader("Authorization", `Bearer ${session.accessToken}`);
+        }
         xhr.send(formData);
       });
 
+      stopEstimation();
+      setPhase("finalizing");
+      setProgress(100);
       setResult(response);
+      toast({
+        title: "Transkrip selesai",
+        description: `${response.segments.length} segmen, durasi ${formatTime(response.duration)}`,
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Terjadi kesalahan");
+      const msg = err instanceof Error ? err.message : "Terjadi kesalahan";
+      setError(msg);
+      toast({
+        variant: "destructive",
+        title: "Gagal mentranskrip",
+        description: msg,
+      });
     } finally {
+      stopEstimation();
       setLoading(false);
       setProgress(0);
+      setPhase("idle");
+      setElapsed(0);
     }
   };
+
+  const [copiedSegment, setCopiedSegment] = useState<number | null>(null);
 
   const handleCopy = async () => {
     if (!result) return;
     await navigator.clipboard.writeText(result.text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+    toast({ title: "Teks tersalin", description: "Seluruh teks transkrip disalin ke clipboard" });
+  };
+
+  const handleCopySegment = async (seg: Segment, index: number) => {
+    const text = `[${formatTime(seg.start)}] ${seg.text}`;
+    await navigator.clipboard.writeText(text);
+    setCopiedSegment(index);
+    setTimeout(() => setCopiedSegment(null), 2000);
+    toast({ title: "Segmen tersalin", description: seg.text.slice(0, 60) + (seg.text.length > 60 ? "..." : "") });
   };
 
   const handleReset = () => {
@@ -182,15 +334,11 @@ export default function Home() {
         <title>Transcribe - Speech to Text</title>
         <meta name="description" content="Convert video & audio to text locally using AI" />
       </Head>
-
+      <Navbar />
       <div className="min-h-screen bg-gradient-to-b from-background to-muted/30">
         <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6 sm:py-20">
           {/* Header */}
           <div className="mb-10 text-center">
-            <div className="mb-4 inline-flex items-center gap-2 rounded-full border bg-background px-4 py-1.5 text-sm text-muted-foreground shadow-sm">
-              <Globe className="size-3.5" />
-              100% Lokal &middot; Tanpa API Eksternal
-            </div>
             <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
               Video & Audio ke Teks
             </h1>
@@ -304,12 +452,10 @@ export default function Home() {
                   disabled={!file || loading}
                   onClick={handleTranscribe}
                 >
-                  {loading ? (
+                {loading ? (
                     <>
                       <Loader2 className="size-4 animate-spin" />
-                      {progress > 0 && progress < 100
-                        ? `Uploading ${progress}%`
-                        : "Memproses..."}
+                      Memproses...
                     </>
                   ) : (
                     "Transkrip Sekarang"
@@ -318,24 +464,52 @@ export default function Home() {
               </div>
 
               {/* Progress bar */}
-              {loading && (
-                <div className="space-y-2">
-                  <div className="h-2 overflow-hidden rounded-full bg-muted">
+              {loading && phase !== "idle" && (
+                <div className="space-y-3">
+                  {/* Percentage + Phase label */}
+                  <div className="flex items-center justify-between">
+                    <span className={`text-sm font-semibold ${PHASE_CONFIG[phase].textColor}`}>
+                      {progress}%
+                    </span>
+                  
+                  </div>
+
+                  {/* Bar */}
+                  <div className={`h-2.5 overflow-hidden rounded-full ${PHASE_CONFIG[phase].barColor} transition-colors duration-500`}>
                     <div
-                      className="h-full rounded-full bg-primary transition-all duration-300"
-                      style={{
-                        width: progress > 0 && progress < 100 ? `${progress}%` : "100%",
-                        animation:
-                          progress === 0 || progress >= 100
-                            ? "pulse 2s ease-in-out infinite"
-                            : "none",
-                      }}
+                      className={`h-full rounded-full transition-all duration-500 ease-out ${PHASE_CONFIG[phase].color}`}
+                      style={{ width: `${Math.max(progress, 2)}%` }}
                     />
                   </div>
+
+                  {/* Phase steps */}
+                  <div className="flex items-center justify-between text-[11px]">
+                    {(["uploading", "extracting", "transcribing", "finalizing"] as const).map((p) => {
+                      const phases: Phase[] = ["uploading", "extracting", "transcribing", "finalizing"];
+                      const currentIdx = phases.indexOf(phase);
+                      const thisIdx = phases.indexOf(p);
+                      const isDone = thisIdx < currentIdx;
+                      const isCurrent = thisIdx === currentIdx;
+                      return (
+                        <span
+                          key={p}
+                          className={
+                            isCurrent
+                              ? `font-semibold ${PHASE_CONFIG[p].textColor}`
+                              : isDone
+                                ? "text-muted-foreground line-through"
+                                : "text-muted-foreground/50"
+                          }
+                        >
+                          {PHASE_CONFIG[p].label}
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  {/* Elapsed time */}
                   <p className="text-center text-xs text-muted-foreground">
-                    {progress > 0 && progress < 100
-                      ? "Mengunggah file..."
-                      : "Sedang mentranskrip audio, ini bisa memakan waktu..."}
+                    Waktu berjalan: {formatTime(elapsed)}
                   </p>
                 </div>
               )}
@@ -383,7 +557,7 @@ export default function Home() {
                       )}
                       {copied ? "Tersalin!" : "Salin"}
                     </Button>
-                    <Button variant="outline" size="sm" onClick={handleReset}>
+                    <Button variant="outline" size="sm" onClick={() => setShowDeleteDialog(true)}>
                       <Trash2 className="size-3.5" />
                     </Button>
                   </div>
@@ -405,15 +579,24 @@ export default function Home() {
                     </p>
                     <div className="max-h-80 space-y-1 overflow-y-auto rounded-lg border">
                       {result.segments.map((seg, i) => (
-                        <div
+                        <button
                           key={i}
-                          className="flex gap-3 border-b px-4 py-2.5 last:border-b-0 hover:bg-muted/40"
+                          type="button"
+                          onClick={() => handleCopySegment(seg, i)}
+                          className="flex w-full items-center gap-3 border-b px-4 py-2.5 text-left transition-colors last:border-b-0 hover:bg-muted/40"
                         >
                           <span className="shrink-0 pt-px font-mono text-xs text-primary">
                             {formatTime(seg.start)}
                           </span>
-                          <span className="text-sm">{seg.text}</span>
-                        </div>
+                          <span className="min-w-0 flex-1 text-sm">{seg.text}</span>
+                          <span className="shrink-0 text-muted-foreground/50 transition-colors group-hover:text-muted-foreground">
+                            {copiedSegment === i ? (
+                              <Check className="size-3.5 text-green-500" />
+                            ) : (
+                              <Copy className="size-3.5" />
+                            )}
+                          </span>
+                        </button>
                       ))}
                     </div>
                   </div>
@@ -428,6 +611,79 @@ export default function Home() {
           </p>
         </div>
       </div>
+
+      {/* Delete Confirmation Dialog */}
+      <Dialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <div className="mx-auto mb-2 flex size-12 items-center justify-center rounded-full bg-destructive/10">
+              <Trash2 className="size-6 text-destructive" />
+            </div>
+            <DialogTitle className="text-center">
+              Hapus Hasil Transkrip?
+            </DialogTitle>
+            <DialogDescription className="text-center">
+              Hasil transkrip akan dihapus dan tidak bisa dikembalikan. Pastikan kamu sudah menyalin teks yang diperlukan.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex gap-2 sm:flex-row">
+            <Button
+              variant="outline"
+              className="flex-1"
+              onClick={() => setShowDeleteDialog(false)}
+            >
+              Batal
+            </Button>
+            <Button
+              variant="destructive"
+              className="flex-1"
+              onClick={() => {
+                handleReset();
+                setShowDeleteDialog(false);
+                toast({ title: "Hasil dihapus", description: "Transkrip berhasil dihapus" });
+              }}
+            >
+              <Trash2 className="size-4" />
+              Hapus
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Reload Confirmation Dialog */}
+      <Dialog open={showReloadDialog} onOpenChange={setShowReloadDialog}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <div className="mx-auto mb-2 flex size-12 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-900/30">
+              <AlertTriangle className="size-6 text-amber-600 dark:text-amber-400" />
+            </div>
+            <DialogTitle className="text-center">
+              Transkrip Sedang Berjalan
+            </DialogTitle>
+            <DialogDescription className="text-center">
+              Proses transkrip belum selesai. Jika kamu reload halaman, proses akan hilang dan harus diulang dari awal.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex gap-2 sm:flex-row">
+            <Button
+              variant="outline"
+              className="flex-1"
+              onClick={() => setShowReloadDialog(false)}
+            >
+              <Loader2 className="size-4 animate-spin" />
+              Lanjutkan Proses
+            </Button>
+            <Button
+              variant="destructive"
+              className="flex-1"
+              onClick={() => window.location.reload()}
+            >
+              <RefreshCw className="size-4" />
+              Reload Halaman
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

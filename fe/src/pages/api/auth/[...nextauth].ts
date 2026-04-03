@@ -190,7 +190,7 @@ export const authOptions: NextAuthOptions = {
       if (trigger === "update" && token.accessToken) {
         try {
           // Fetch updated user data from backend
-          const backendUrl = process.env.BACKEND_URL || process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:5000";
+          const backendUrl = process.env.BACKEND_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
           const userResponse = await undiciRequest(`${backendUrl}/api/v1/auth/me`, {
             method: "GET",
             headers: {

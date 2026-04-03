@@ -13,7 +13,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { LogOut, User, Settings } from "lucide-react";
+import { LogOut, User, Settings, AudioLines, History } from "lucide-react";
+import Link from "next/link";
 
 export default function Navbar() {
   const { data: session, status } = useSession();
@@ -55,6 +56,30 @@ export default function Navbar() {
           >
             Zacode
           </Button>
+        </div>
+
+        {/* Center - Navigation */}
+        <div className="hidden items-center gap-1 sm:flex">
+          <Link
+            href="/"
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground ${
+              router.pathname === "/" ? "bg-accent text-accent-foreground" : "text-muted-foreground"
+            }`}
+          >
+            <AudioLines className="size-4" />
+            Transkrip
+          </Link>
+          {session?.user && (
+            <Link
+              href="/history"
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground ${
+                router.pathname.startsWith("/history") ? "bg-accent text-accent-foreground" : "text-muted-foreground"
+              }`}
+            >
+              <History className="size-4" />
+              History
+            </Link>
+          )}
         </div>
 
         {/* Right side - Auth buttons */}
